@@ -17,6 +17,7 @@ import { airports, airportList, airportForPoint, type AirportId } from '@/lib/si
 import { aircraftCompatibility } from '@/lib/ui/flight-plan';
 import { flightPhaseLabels } from '@/lib/sim/autonomous';
 import { worldToGeo,surfaceDistance,bearing } from '@/lib/world/geodesy';
+import { regionalCoverage } from '@/lib/world/elevation';
 const World=dynamic(()=>import('./world'),{ssr:false,loading:()=> <div className="world-loading"><Plane size={32}/><span>Preparando aeroportos…</span></div>});
 class SceneBoundary extends Component<{children:ReactNode},{failed:boolean}>{state={failed:false};static getDerivedStateFromError(){return {failed:true};}render(){return this.state.failed?<div className="world-loading">WebGL indisponível. Ative a aceleração gráfica do navegador.</div>:this.props.children;}}
 
@@ -76,7 +77,7 @@ export default function Game({initialFlight,active=true,onExit,qualityOverride}:
  {!running&&<div className="pause-badge"><Pause size={14}/>SIMULAÇÃO PAUSADA</div>}{s.warning&&<div className="warning-banner">{s.warning}</div>}{toast&&<div role="status" className="toast"><InfoIcon/><span>{toast}</span><button aria-label="Fechar aviso" onClick={()=>setToast('')}><X size={15}/></button></div>}
  </section></div>
  <Instruments s={s} a={a}/>
- <footer className="statusbar"><span><i className="live-dot"/>SIMULAÇÃO LOCAL<span className="footer-divider">/</span>TERRA · TERRENO APROXIMADO</span><span><VolumeX size={12}/>Áudio planejado<span className="footer-divider">/</span>SIMULAÇÃO 60 Hz<span className="footer-divider">/</span><span className="sandbox-footer">SANDBOX ALPHA</span></span></footer>
+ <footer className="statusbar"><span><i className="live-dot"/>SIMULAÇÃO LOCAL<span className="footer-divider">/</span>{regionalCoverage(worldToGeo(s))==='regional'?'TERRA · RELEVO SP (DEM)':regionalCoverage(worldToGeo(s))==='transition'?'TERRA · TRANSIÇÃO DEM':'TERRA · TERRENO APROXIMADO'} <a href="/terrain-data.html" target="_blank" rel="noopener noreferrer" style={{color:'inherit',textDecoration:'underline'}}>Dados: Copernicus</a></span><span><VolumeX size={12}/>Áudio planejado<span className="footer-divider">/</span>SIMULAÇÃO 60 Hz<span className="footer-divider">/</span><span className="sandbox-footer">SANDBOX ALPHA</span></span></footer>
  <Panels panel={panel} close={()=>setPanel(null)} a={a} select={select} profile={profile} update={update} mission={mission} startMission={startMission} simInfo={JSON.stringify(s,null,2)} setToast={setToast} airportId={airportId} destinationId={destinationId}/>
  </main>;
 }

@@ -6,6 +6,7 @@ import { airports, runwayPoint, type AirportId, type Point2 } from './airports';
 import { initialGround, stepGround } from './ground';
 import { serviceBusy, updateEngine } from './commands';
 import { geoToWorld, worldToGeo, surfaceDistance, bearing, destination, DEG, type GeoPoint } from '../world/geodesy';
+import { elevation, airportElevationMeters } from '../world/elevation';
 import { greatCirclePoint, generateGpsWaypoints, realFlightMinutes, modeFlightMinutes, aircraftCompatibility, type FlightMode, type FlightScope } from '../ui/flight-plan';
 
 export type FlightPhase = 'parked'|'pushback'|'taxi_out'|'hold_short'|'lineup'|'takeoff'|'climb'|'cruise'|'descent'|'holding'|'approach'|'landing'|'taxi_in'|'completed'|'interrupted';
@@ -81,6 +82,17 @@ export function configureAutonomous(s: FlightState, a: Aircraft, from: AirportId
  s.systemMessage='Voo autônomo armado. Solicite acionamento e pushback ao GND.';
  return null;
 }
+/** Persist AGL for ground operations and ATC, but follow a continuous absolute
+ * (game datum) altitude during flight. The clearance floor is a simplified
+ * autonomous safeguard, not a real terrain avoidance or aircraft performance system. */
+export function altitudeAboveTerrain(p:GeoPoint,targetMeters:number,minimumAGL:number) {
+ return Math.max(minimumAGL,targetMeters-elevation.sampleMeters(p));
+}
+function setAirAltitude(s:FlightState,targetMeters:number,minimumAGL:number,oldAbsolute:number,dt:number) {
+ const p=worldToGeo(s), ground=elevation.sampleMeters(p);
+ s.y=altitudeAboveTerrain(p,targetMeters,minimumAGL);
+ s.vertical=dt>0?(ground+s.y-oldAbsolute)/dt:0;
+}
 function segmentMove(s:FlightState, targetFraction:number, t:number, dt:number) {
  const auto=s.auto!,fraction=targetFraction;
  const beforeY=s.y;
@@ -113,6 +125,7 @@ export function stepAutonomous(s:FlightState,a:Aircraft,dt:number) {
  const progressing= !['parked','pushback','hold_short','holding','completed','interrupted'].includes(phase);
  const movementDt=dt; // Target phase durations already encode free-flight compression.
  const fromAirport=airports[auto.from],toAirport=airports[auto.to];
+ const fromElevation=airportElevationMeters(fromAirport),toElevation=airportElevationMeters(toAirport);
  // Gate and pushback are always subject to existing ground-service and clearance rules.
  if(phase==='parked'||phase==='pushback'){
   s.speed=0;s.throttle=0;
@@ -135,10 +148,11 @@ export function stepAutonomous(s:FlightState,a:Aircraft,dt:number) {
   // Circular visual holding pattern is an approximation, not an instrument holding procedure.
   auto.holdingElapsed+=dt;const center=auto.route.at(-1)!;
   const circle=destination(center,auto.holdingElapsed*.025,Math.min(2500,auto.holdingElapsed*60));
-  const before=worldToGeo(s);s.heading=bearing(before,circle);setGeo(s,circle);s.y=auto.holdingFor==='approach'?1200:650;
+  const before=worldToGeo(s),oldAbsolute=s.y+elevation.sampleMeters(before);s.heading=bearing(before,circle);setGeo(s,circle);
+  setAirAltitude(s,toElevation+(auto.holdingFor==='approach'?1200:650),150,oldAbsolute,dt);
   s.speed=Math.min(a.cruise*.514444,a.max*.514444);s.airborne=true;
   if(s.approachClearance && s.landingClearance){
-   s.y=1200;
+   setAirAltitude(s,toElevation+1200,150,oldAbsolute,dt);
    setPhase(s,'approach');
   }
   return;
@@ -146,7 +160,7 @@ export function stepAutonomous(s:FlightState,a:Aircraft,dt:number) {
  if(!progressing)return;
  if(s.engine!=='running'||s.fuel<=0){if(phase==='taxi_out'||phase==='lineup') {s.speed=0;s.throttle=0;return;}return interrupt(s,'Sem propulsão: operação autônoma interrompida.');}
  const t=stageProgress(s,movementDt,phase);
- const before=worldToGeo(s),oldY=s.y;
+ const before=worldToGeo(s),oldY=s.y,oldAbsolute=oldY+elevation.sampleMeters(before);
  const runwayFrom=fromAirport.runway,runwayTo=toAirport.runway;
  const cruiseSpeed=Math.min(a.cruise*.514444,a.max*.514444);
  if(phase==='taxi_out'){
@@ -177,9 +191,9 @@ export function stepAutonomous(s:FlightState,a:Aircraft,dt:number) {
   const bands:{[key:string]:[number,number]}={climb:[0,.18],cruise:[.18,.80],descent:[.80,1]};
   const [begin,end]=bands[phase];const fraction=begin+(end-begin)*t;
   segmentMove(s,fraction,t,dt);
-  const maxAltitude=Math.min(11000,Math.max(950,auto.routeLength*.08));
-  s.y=phase==='climb'?35+(maxAltitude-35)*smooth(t):phase==='cruise'?maxAltitude:maxAltitude-(maxAltitude-1200)*smooth(t);
-  s.vertical=(s.y-oldY)/dt;s.speed=phase==='climb'?Math.min(cruiseSpeed,a.stall*.514444*1.5+cruiseSpeed*.3*t):phase==='descent'?cruiseSpeed*(1-.35*t):cruiseSpeed;
+  const maxAltitude=Math.min(11000,Math.max(fromElevation,toElevation,0)+Math.max(950,auto.routeLength*.08));
+  const target=phase==='climb'?fromElevation+35+(maxAltitude-fromElevation-35)*smooth(t):phase==='cruise'?maxAltitude:maxAltitude-(maxAltitude-toElevation-1200)*smooth(t);
+  setAirAltitude(s,target,phase==='climb'?35:300,oldAbsolute,dt);s.speed=phase==='climb'?Math.min(cruiseSpeed,a.stall*.514444*1.5+cruiseSpeed*.3*t):phase==='descent'?cruiseSpeed*(1-.35*t):cruiseSpeed;
   s.pitch=phase==='climb'?.07:phase==='descent'?-.035:0;s.bank=0;s.throttle=phase==='climb'?.9:phase==='descent'?.4:.73;
   s.gear=false;s.flaps=0;s.airborne=true;
   if(t>=1){if(phase==='climb')setPhase(s,'cruise');else if(phase==='cruise')setPhase(s,'descent');else if(!s.approachClearance||!s.landingClearance){auto.holdingFor=!s.approachClearance?'approach':'landing';setPhase(s,'holding');}else setPhase(s,'approach');}
@@ -188,7 +202,7 @@ export function stepAutonomous(s:FlightState,a:Aircraft,dt:number) {
   const p1=worldToGeo(runwayPosition(auto.to,0,runwayTo.length/2-40));
   const next=greatCirclePoint(p0,p1,t);
   const beforeGeo=worldToGeo(s);if(surfaceDistance(beforeGeo,next)>.001){s.heading=bearing(beforeGeo,next);setGeo(s,next);s.distance+=surfaceDistance(beforeGeo,next);}
-  s.y=1200*(1-smooth(t))+8*smooth(t);s.vertical=(s.y-oldY)/dt;
+  setAirAltitude(s,toElevation+1200*(1-smooth(t))+8*smooth(t),8,oldAbsolute,dt);
   s.speed=Math.max(a.stall*.514444*1.25,cruiseSpeed*(1-.7*t));
   s.pitch=-.03;s.throttle=.28;s.flaps=2;s.gear=true;
   if(t>=1){if(!s.landingClearance)interrupt(s,'Autorização de pouso revogada durante a aproximação.');else setPhase(s,'landing');}
@@ -208,7 +222,7 @@ export function stepAutonomous(s:FlightState,a:Aircraft,dt:number) {
   if(t>=1){s.x=gate.x;s.z=gate.z;s.heading=toAirport.gateHeading;s.throttle=0;s.speed=0;s.gear=true;auto.progress=1;setPhase(s,'completed');s.systemMessage='Voo concluído: aeronave estacionada. Desligue os motores.';}
  }
  const traveled=surfaceDistance(before,worldToGeo(s));fuelBurn(s,a,traveled);
- if(s.y<0)interrupt(s,'Altitude inválida.');
+ if(!Number.isFinite(s.y)||s.y<0)interrupt(s,'Altitude inválida em relação ao terreno.');
  // Do not apply legacy broad-rectangle collisions to pre-scripted chart paths. No surveyed
  // taxiway geometry exists yet; these paths are illustrative, not guaranteed obstacle-free.
 
