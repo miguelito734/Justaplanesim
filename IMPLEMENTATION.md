@@ -38,3 +38,11 @@ Dados locais podem ser adulterados. Uma implementação online deverá validar i
 Os testes em `lib/sim/engine.test.ts` cobrem catálogo, imobilidade sem motor, validação de cotejamento, ciclo físico C152 com controles numéricos, colisão com edifício, objetivos de missão, recuperação de persistência e bloqueio de física dos modelos visuais. O teste numérico não substitui ensaio manual completo de todas as aeronaves.
 
 Scripts: `pnpm exec tsx --test lib/sim/engine.test.ts`, `pnpm exec tsc --noEmit`, `pnpm build`.
+
+## Relevo regional de São Paulo (experimento)
+
+- Grade derivada de uma cena Copernicus DEM GLO-30 Public (2021), cobrindo latitude aproximada -24 a -23 e longitude -47 a -46; 360 × 360 pontos (aprox. 300 m), média da fonte de 30 m, quantizada ao metro e compactada. Veja `lib/world/data/NOTICE.md` para licença, fonte e reprodução.
+- A amostragem bilinear é independente de LOD. O limite da cobertura tem transição suave; fora dela mantém-se o terreno esquemático anterior. A aparência não usa imagens de satélite, cidades nem batimetria real.
+- SBGR e SBSP recebem altitude aproximada da grade. Áreas de aeroporto são niveladas ao datum local, com transição gradual para o terreno. Fuselagem, câmeras, veículos e aeroporto usam a mesma referência visual.
+- Estado de voo mantém altitude AGL. Em voo autônomo, os alvos usam altura absoluta aproximada (datum do jogo) e uma margem simplificada acima do relevo; não é TAWS, procedimento operacional ou garantia de separação de obstáculos. A antiga física manual não foi reintroduzida.
+- Nenhuma rede em tempo de execução é necessária para a grade regional. Orçamento de tiles permanece 102 no celular / 174 no desktop. O Copernicus DEM é um modelo de superfície que pode incluir árvores e infraestrutura; nenhuma precisão de pista ou altitude barométrica certificada é alegada.

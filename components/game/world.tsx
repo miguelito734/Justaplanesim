@@ -10,9 +10,10 @@ import { airports, airportForPoint, type AirportId } from '@/lib/sim/airports';
 import CongonhasAirport from './congonhas-airport';
 import NaturalTerrain from './natural-terrain';
 import StreamingTerrain from './streaming-terrain';
-import { worldToGeo,toECEF,ecefToLocal,localToECEF,surfaceDistance,EARTH_RADIUS,GRU,type GeoPoint } from '@/lib/world/geodesy';
-import { aircraftRenderPosition,tangentQuaternion,visibleAirports,vector,type RenderFrame } from '@/lib/world/render';
+import { worldToGeo,toECEF,ecefToLocal,localToECEF,surfaceDistance,GRU,type GeoPoint } from '@/lib/world/geodesy';
+import { aircraftRenderPosition,tangentQuaternion,visibleAirports,airportPadRelativeHeight,vector,type RenderFrame } from '@/lib/world/render';
 import type { Airport } from '@/lib/sim/airports';
+import { airportElevationMeters } from '@/lib/world/elevation';
 import { GroundVehicles } from './ground-vehicles';
 import { buildings, step, type FlightState } from '@/lib/sim/engine';
 export type CameraMode='overview'|'follow'|'close';
@@ -62,24 +63,24 @@ function GuarulhosAirport(){return <group>
  <Line points={[[-340,1,210],[-245,1,210],[-205,1,260],[-205,1,400],[75,1,400],[75,1,720],[140,1,720]]} color="#9bc9a5" lineWidth={1.5} dashed dashSize={9} gapSize={7}/>
  </group>}
 type SimulationProps={a:Aircraft;sim:React.RefObject<FlightState>;running:boolean;onTick:()=>void;cameraMode:CameraMode;cameraVersion:number;zoom:number;airportId:AirportId};
-function AirportPad(){
- const geometry=useMemo(()=>{const positions:number[]=[],indices:number[]=[],radii=[0,2500,3000,3500,4000,4500];
-  radii.forEach((r,j)=>{const b=Math.max(0,Math.min(1,(r-2500)/2000)),y=(Math.sqrt(EARTH_RADIUS**2-r*r)-EARTH_RADIUS)*b*b*(3-2*b)+.015;
-   for(let i=0;i<=64;i++){const angle=i/64*Math.PI*2;positions.push(Math.cos(angle)*r,y,Math.sin(angle)*r);if(j&&i<64){const a=j*65+i,c=a-65;indices.push(a,c,a+1,a+1,c,c+1);}}});
+function AirportPad({airport}:{airport:Airport}){
+ const geometry=useMemo(()=>{const positions:number[]=[],indices:number[]=[],radii=[0,2500,2750,3000,3250,3500,3750,4000,4250,4500];
+  radii.forEach((r,j)=>{
+   for(let i=0;i<=64;i++){const angle=i/64*Math.PI*2,x=Math.cos(angle)*r,z=Math.sin(angle)*r;positions.push(x,airportPadRelativeHeight(airport,x,z),z);if(j&&i<64){const a=j*65+i,c=a-65;indices.push(a,c,a+1,a+1,c,c+1);}}});
   const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));g.setIndex(indices);g.computeVertexNormals();return g;
- },[]);useEffect(()=>()=>geometry.dispose(),[geometry]);
+ },[airport]);useEffect(()=>()=>geometry.dispose(),[geometry]);
  return <mesh geometry={geometry} receiveShadow><meshStandardMaterial color="#88a47b" roughness={1} side={THREE.DoubleSide}/></mesh>;
 }
 function SchematicAirport(){return <group><Block p={[0,.3,0]} s={[45,.4,2000]} color="#515d5a"/><Block p={[-200,.2,225]} s={[400,.2,200]} color="#929c90"/>{Array.from({length:32},(_,i)=><Block key={i} p={[0,.55,-950+i*60]} s={[1.5,.03,28]} color="#eeeeda"/>)}<GroundLabel text="PISTA DE TESTE" position={[0,.7,800]} size={8}/><GroundLabel text="CENÁRIO APROXIMADO" position={[-250,.5,225]} size={12}/></group>}
-function Anchor({point,frame,children}:{point:GeoPoint;frame:React.RefObject<RenderFrame>;children:React.ReactNode}){
+function Anchor({point,frame,children,height=0}:{point:GeoPoint;frame:React.RefObject<RenderFrame>;children:React.ReactNode;height?:number}){
  const ref=useRef<THREE.Group>(null),version=useRef(-1);
- useFrame(()=>{if(ref.current&&version.current!==frame.current.revision){version.current=frame.current.revision;const p=ecefToLocal(toECEF(point),frame.current.origin);ref.current.position.set(p.x,p.y,p.z);ref.current.quaternion.copy(tangentQuaternion(point,frame.current.origin));}},-1);
+ useFrame(()=>{if(ref.current&&version.current!==frame.current.revision){version.current=frame.current.revision;const p=ecefToLocal(toECEF(point,height),frame.current.origin);ref.current.position.set(p.x,p.y,p.z);ref.current.quaternion.copy(tangentQuaternion(point,frame.current.origin));}},-1);
  return <group ref={ref}>{children}</group>;
 }
 function Airports({sim,frame}:{sim:React.RefObject<FlightState>;frame:React.RefObject<RenderFrame>}){
  const [near,setNear]=useState<Airport[]>(()=>visibleAirports(worldToGeo(sim.current))),timer=useRef(0);
  useFrame((_,dt)=>{timer.current+=dt;if(timer.current>1){timer.current=0;const next=visibleAirports(worldToGeo(sim.current));setNear(old=>old.map(a=>a.id).join()===next.map(a=>a.id).join()?old:next);}});
- return <>{near.map(a=><Anchor key={a.id} point={a} frame={frame}><AirportPad/>{a.id==='SBGR'?<GuarulhosAirport/>:a.id==='SBSP'?<group position={[-a.world.x,0,-a.world.z]}><CongonhasAirport/></group>:<SchematicAirport/>}</Anchor>)}{near.some(a=>a.id==='SBGR'||a.id==='SBSP')&&<Anchor point={GRU} frame={frame}><NaturalTerrain/></Anchor>}</>;
+ return <>{near.map(a=><Anchor key={a.id} point={a} frame={frame} height={airportElevationMeters(a)}><AirportPad airport={a}/>{a.id==='SBGR'?<GuarulhosAirport/>:a.id==='SBSP'?<group position={[-a.world.x,0,-a.world.z]}><CongonhasAirport/></group>:<SchematicAirport/>}</Anchor>)}{near.some(a=>a.id==='SBGR'||a.id==='SBSP')&&<Anchor point={GRU} frame={frame}><NaturalTerrain/></Anchor>}</>;
 }
 function Simulation({a,sim,running,onTick,cameraMode,cameraVersion,zoom,airportId,frame}:SimulationProps&{frame:React.RefObject<RenderFrame>}){
  const model=useRef<THREE.Group>(null),orbit=useRef<OrbitType>(null),accumulator=useRef(0),publish=useRef(0);const {camera}=useThree();

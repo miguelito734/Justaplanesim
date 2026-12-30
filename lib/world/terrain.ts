@@ -1,5 +1,5 @@
 import { EARTH_RADIUS, toECEF, fromECEF, type GeoPoint, type Vec3 } from './geodesy';
-import { elevation } from './elevation';
+import { elevation,regionalCoverage } from './elevation';
 import landRows from './land-mask.json';
 export type Tile = { face:number; level:number; x:number; y:number; key:string };
 export const SEGMENTS=16;
@@ -48,15 +48,36 @@ export function buildTile(t:Tile):TileData {
  const positions=new Float32Array(count*3),normals=new Float32Array(count*3),colors=new Float32Array(count*3);
  const c=tilePoint(t,n/2,n/2),center={x:c.x*EARTH_RADIUS,y:c.y*EARTH_RADIUS,z:c.z*EARTH_RADIUS};
  const indices:number[]=[];
- const put=(index:number,unit:Vec3,depth=0)=>{const geo=fromECEF(unit),r=EARTH_RADIUS+elevation.sampleMeters(geo)-depth,k=index*3;
-  positions.set([unit.x*r-center.x,unit.y*r-center.y,unit.z*r-center.z],k);normals.set([unit.x,unit.y,unit.z],k);
-  colors.set(isLand(geo)?[.24,.39,.22]:[.08,.27,.39],k);};
+ const heights=new Float32Array(count);
+ const put=(index:number,unit:Vec3,depth=0)=>{const geo=fromECEF(unit),h=elevation.sampleMeters(geo),r=EARTH_RADIUS+h-depth,k=index*3;
+  heights[index]=h;positions.set([unit.x*r-center.x,unit.y*r-center.y,unit.z*r-center.z],k);normals.set([unit.x,unit.y,unit.z],k);
+  const coverage=regionalCoverage(geo);
+  // A height of zero in the covered coast is ocean; outside the pilot region retain the old land mask.
+  const land=coverage==='regional'?h>2:isLand(geo)||h>5;
+  if(land&&coverage!=='approximate'){
+   const high=Math.max(0,Math.min(1,(h-650)/800));
+   colors.set([.19+high*.14,.35-high*.055,.18+high*.035],k);
+  }else colors.set(land?[.24,.39,.22]:[.08,.27,.39],k);};
  for(let j=0;j<=n;j++)for(let i=0;i<=n;i++)put(j*side+i,tilePoint(t,i,j));
+ // Geometric slope normals for real relief. Outside the regional DEM keep radial normals.
+ // Central differences at a common geographic sample spacing make lighting independent of tile LOD.
+ for(let j=0;j<=n;j++)for(let i=0;i<=n;i++){
+  const index=j*side+i,k=index*3,unit=tilePoint(t,i,j),p=fromECEF(unit);
+  if(regionalCoverage(p)==='approximate')continue;
+  const eps=.0015;
+  const east=toECEF({latitude:p.latitude,longitude:p.longitude+eps},elevation.sampleMeters({latitude:p.latitude,longitude:p.longitude+eps}));
+  const west=toECEF({latitude:p.latitude,longitude:p.longitude-eps},elevation.sampleMeters({latitude:p.latitude,longitude:p.longitude-eps}));
+  const north=toECEF({latitude:p.latitude+eps,longitude:p.longitude},elevation.sampleMeters({latitude:p.latitude+eps,longitude:p.longitude}));
+  const south=toECEF({latitude:p.latitude-eps,longitude:p.longitude},elevation.sampleMeters({latitude:p.latitude-eps,longitude:p.longitude}));
+  const a={x:east.x-west.x,y:east.y-west.y,z:east.z-west.z},b={x:north.x-south.x,y:north.y-south.y,z:north.z-south.z};
+  let x=a.y*b.z-a.z*b.y,y=a.z*b.x-a.x*b.z,z=a.x*b.y-a.y*b.x;
+  const l=Math.hypot(x,y,z);if(l>0){const sign=x*unit.x+y*unit.y+z*unit.z<0?-1:1;normals.set([x/l*sign,y/l*sign,z/l*sign],k);}
+ }
  for(let j=0;j<n;j++)for(let i=0;i<n;i++){const a=j*side+i,b=a+1,c=a+side,d=c+1;indices.push(a,b,c,b,d,c);}
  // Skirts occlude T-junctions between LODs. They are visual only, never collision walls.
  const edge:number[]=[];for(let i=0;i<n;i++)edge.push(i);for(let j=0;j<n;j++)edge.push(j*side+n);for(let i=n;i>0;i--)edge.push(n*side+i);for(let j=n;j>0;j--)edge.push(j*side);
- const cell=EARTH_RADIUS*2/2**t.level/n,depth=Math.max(2,cell*cell/EARTH_RADIUS*2);
- edge.forEach((a,i)=>{const b=edge[(i+1)%edge.length],s=side*side+i,q=side*side+(i+1)%edge.length;put(s,tilePoint(t,a%side,Math.floor(a/side)),depth);indices.push(a,s,b,b,s,q);});
+ const cell=EARTH_RADIUS*2/2**t.level/n,depth=Math.max(2,cell*cell/EARTH_RADIUS*2,heights.some(h=>h!==0)?Math.min(350,cell*.8):0);
+ edge.forEach((a,i)=>{const b=edge[(i+1)%edge.length],s=side*side+i,q=side*side+(i+1)%edge.length;put(s,tilePoint(t,a%side,Math.floor(a/side)),depth);normals.set(normals.subarray(a*3,a*3+3),s*3);indices.push(a,s,b,b,s,q);});
  const indexArray=new Uint16Array(indices);
  return {positions,normals,colors,indices:indexArray,center,bytes:positions.byteLength+normals.byteLength+colors.byteLength+indexArray.byteLength};
 }
